@@ -1,4 +1,4 @@
-# Resolve Timecode Window 2.0.2
+# Resolve Timecode Window 2.1.7
 
 A floating display for Master TC, In-Out Duration and Total Duration.
 Requires macOS 14 or later and DaVinci Resolve 21 Studio.
@@ -6,7 +6,7 @@ Universal app for Apple silicon and Intel.
 
 ## Install or update
 
-1. Download the **Resolve-Timecode-Window-2.0.2-Setup.zip** asset from the
+1. Download the **Resolve-Timecode-Window-2.1.7-Setup.zip** asset from the
    GitHub release page and extract it.
 2. Open **Install Resolve Timecode Window.app** and click **Install**.
    Setup closes the existing TC app and its launcher, installs the new
@@ -102,7 +102,7 @@ user feedback; automatic launch was confirmed by a user on their setup; behavior
 been systematically verified. Permission retention across updates is
 not guaranteed. This community utility is provided under the MIT License.
 
-## Auto-launch diagnostics in 2.0.2
+## Auto-launch diagnostics in 2.1.7
 
 The launcher now uses macOS ServiceManagement's embedded login-item
 registration. In Settings, enable Launch and quit with DaVinci Resolve.
@@ -120,3 +120,51 @@ then open Resolve to the Project Manager. A project does not need to be open.
 The TC app should open within a few seconds. Quitting Resolve should close it.
 Report both status fields if this fails. Do not grant Screen Recording to
 ResolveWatcher. The main TC app alone uses screen capture.
+
+## Enter a timecode and jump
+
+Short-click either Master TC field to begin a new entry. The old readout
+clears after the short click. Type or paste, then press Return to jump. Esc cancels.
+Opening a window does not focus or highlight the field, and it has no
+blue focus ring. The main and separate window use the same entry behavior.
+
+Numeric input:
+- 1–4 digits are MMSS with frames 00. For example 213 or 0213 means 02:13.
+- 5–6 digits are MMSSFF. For example 21300 or 021300 means 02:13:00.
+- Short forms take the hour from the timeline start timecode.
+- 8 digits are an explicit HHMMSSFF, including the requested hour.
+- Seven digits are rejected to avoid ambiguous hour interpretation.
+- Full HH:MM:SS:FF input is also accepted.
+
+With timeline start 01:00:00:00, each of 213, 0213, 21300 and 021300
+jumps to 01:02:13:00. This uses the timeline's starting hour, not a
+duration offset from the timeline start. Full input 03021300 explicitly
+jumps to 03:02:13:00.
+
+For 50i with a 50-count API timecode, frame digits are entered at 25 fps.
+A trailing * in full colon-form timecode selects the second field.
+Invalid values are rejected.
+
+Open the floating Master TC / Jump To window from Settings, the
+right-click menu, or Jump To ↗ in the title bar. Closing it restores
+the Master TC row in the main window. Position is saved.
+
+Stop playback before jumping. Resolve may block API requests during play.
+The app reports rejection or an eight-second confirmation timeout.
+After a timeout verify the playhead before retrying.
+
+Twelve Python tests cover arithmetic and jump input using simulated API
+objects. Native field editing and live Resolve jumps require local testing.
+
+The Jump To window has no macOS title bar. Drag the dark background to
+move it and use its edges to resize. The small x in its upper-right corner
+returns Master TC to the main window.
+
+The compact Jump To window has tight margins and a visible gray x in the
+upper-right corner. Its proportions remain compact when resized.
+
+In the separate Jump To window, a short click (up to 0.3 seconds) on the
+readout starts a new entry. Dragging the readout moves the window without
+clearing it. Holding and releasing without dragging leaves the readout.
+While editing, mouse gestures remain standard text-editing gestures;
+press Esc or Return to leave editing before dragging the digits again.

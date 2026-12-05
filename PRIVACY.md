@@ -20,3 +20,8 @@ option. It preserves app preferences and opens the installed app.
 No credentials are collected by the installer; administrator authorization,
 if needed, uses the macOS system prompt. Diagnostic launch status is
 stored locally in UserDefaults and may include the installed app path.
+
+When the user enters a timecode and presses Return, a separate local
+Python command requests Timeline.SetCurrentTimecode for the currently
+open timeline. It changes the playhead position. No data is sent to an
+external service.

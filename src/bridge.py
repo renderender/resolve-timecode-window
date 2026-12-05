@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only DaVinci Resolve timeline polling bridge. JSON lines on stdout."""
-import sys, os, json, time, math
+"""Resolve polling bridge and explicit playhead-jump command."""
+import sys, os, json, time, math, re
 
 API = '/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting'
 sys.path.insert(0, os.path.join(API, 'Modules'))
@@ -99,6 +99,68 @@ def read_timeline(timeline, project):
                           read_metadata(timeline, project))
 
 
+
+def jump_timecode(value, rate, interlaced, drop, timeline_start="00:00:00:00"):
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        if len(value) not in (1, 2, 3, 4, 5, 6, 8):
+            raise ValueError("Use 1–4 digits for MMSS, 5–6 digits for MMSSFF, or 8 digits for HHMMSSFF.")
+        if len(value) == 8:
+            digits = value
+        else:
+            start_match = re.match(r"^([0-2][0-9]):", timeline_start or "")
+            if not start_match or int(start_match[1]) >= 24:
+                raise ValueError("Could not read the timeline start hour. Enter all eight digits.")
+            hours = start_match[1]
+            if len(value) <= 4:
+                digits = hours + value.zfill(4) + "00"
+            else:
+                digits = hours + value.zfill(6)
+        value = ":".join(digits[i:i + 2] for i in range(0, 8, 2))
+    match = re.fullmatch(r"(\d{2}):([0-5]\d):([0-5]\d)([:.;])(\d{2})(\*)?", value)
+    if not match:
+        raise ValueError("Enter HH:MM:SS:FF, MMSS (4 digits), HHMMSS (6 digits), MMSSFF (5–6 digits), or HHMMSSFF (8 digits). An optional * selects the second 50i field.")
+    hours, minutes, seconds, separator, frames, star = match.groups()
+    h, m, s, f = map(int, (hours, minutes, seconds, frames))
+    nominal = round(rate)
+    field_mode = interlaced and nominal == 50
+    limit = 25 if field_mode else nominal
+    if h >= 24 or f >= limit:
+        raise ValueError(f"Frame digits must be between 00 and {limit - 1:02}. Hours must be below 24.")
+    if star and not field_mode:
+        raise ValueError("The field indicator is only supported for a 50i timeline with 50-count API timecode.")
+    if field_mode:
+        f = 2 * f + bool(star)
+    if drop and nominal in (30, 60):
+        skipped = 2 if nominal == 30 else 4
+        if m % 10 and s == 0 and f < skipped:
+            raise ValueError("This frame number is skipped by drop-frame timecode.")
+    return f"{h:02}:{m:02}:{s:02}{';' if drop else ':'}{f:02}"
+
+
+def perform_jump(value):
+    try:
+        import DaVinciResolveScript as dvr
+        resolve = dvr.scriptapp("Resolve")
+        if not resolve:
+            raise RuntimeError("Could not connect to Resolve Studio.")
+        manager = resolve.GetProjectManager()
+        project = manager.GetCurrentProject() if manager else None
+        timeline = project.GetCurrentTimeline() if project else None
+        if not timeline:
+            raise RuntimeError("Open a timeline in Resolve first.")
+        rate, interlaced, _, _ = read_metadata(timeline, project)
+        setting = timeline.GetSetting("timelineDropFrameTimecode")
+        drop = str(setting).lower() in ("1", "true")
+        target = jump_timecode(value, rate, interlaced, drop, timeline.GetStartTimecode())
+        if not timeline.SetCurrentTimecode(target):
+            raise RuntimeError("Resolve rejected the jump. Stop playback and check that the timecode is inside the open timeline.")
+        print(json.dumps({"ok": True, "target": target}), flush=True)
+        return 0
+    except Exception as error:
+        print(json.dumps({"ok": False, "error": str(error)}), flush=True)
+        return 1
+
 def run(once=False):
     resolve = None
     previous_status = None
@@ -147,4 +209,9 @@ def run(once=False):
 
 
 if __name__ == '__main__':
+    if "--jump" in sys.argv:
+        index = sys.argv.index("--jump")
+        if index + 1 >= len(sys.argv):
+            sys.exit(1)
+        sys.exit(perform_jump(sys.argv[index + 1]))
     sys.exit(run(once='--once' in sys.argv))

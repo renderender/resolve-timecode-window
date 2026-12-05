@@ -13,7 +13,7 @@ python3 make-icon.py
 for arch in arm64 x86_64; do
     xcrun swiftc -module-cache-path "$PWD/build/cache-$arch" \
         -target "$arch-apple-macos14.0" -O \
-        src/ViewerReader.swift src/TimecodeWindow.swift -o "build/app-$arch"
+        src/ViewerReader.swift src/JumpController.swift src/TimecodeWindow.swift -o "build/app-$arch"
     xcrun swiftc -module-cache-path "$PWD/build/cache-$arch" \
         -target "$arch-apple-macos14.0" -O src/ResolveWatcher.swift -o "build/watcher-$arch"
 done

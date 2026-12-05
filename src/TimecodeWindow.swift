@@ -4,6 +4,7 @@ import ServiceManagement
 import CoreServices
 
 final class TimecodePanel: NSPanel {
+    weak var editableMaster: NSTextField?
     var optionsMenu: NSMenu?
     var openSettings: (() -> Void)?
 
@@ -12,14 +13,33 @@ final class TimecodePanel: NSPanel {
             NSMenu.popUpContextMenu(optionsMenu, with: event, for: contentView)
             return
         }
-        if event.type == .leftMouseDown && event.clickCount == 2 {
+        let point = contentView?.convert(event.locationInWindow, from: nil) ?? .zero
+        let insideEditor = editableMaster.map { field in
+            field.superview?.convert(field.frame, to: contentView).contains(point) ?? false
+        } ?? false
+        if event.type == .leftMouseDown && event.clickCount == 2 && !insideEditor {
             openSettings?()
             return
         }
         super.sendEvent(event)
     }
 
-    override var canBecomeKey: Bool { false }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command),
+           let editor = firstResponder as? NSTextView {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": editor.paste(nil)
+            case "c": editor.copy(nil)
+            case "x": editor.cut(nil)
+            case "a": editor.selectAll(nil)
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
@@ -63,6 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchCheckbox: NSButton?
     private var sawResolve = false
     private var resolveObserver: NSObjectProtocol?
+    private let jumpController = JumpController()
+    private var masterDetached = false
     private var settingsWindow: NSWindow?
     private var ratePicker: NSPopUpButton?
     private var formatPicker: NSPopUpButton?
@@ -147,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
         ])
         for title in ["Master TC", "In-Out Duration", "Total Duration"] {
-            let label = NSTextField(labelWithString: "--:--:--:--\u{00A0}")
+            let label = TimecodeEntryField(labelWithString: "--:--:--:--\u{00A0}")
             label.setAccessibilityLabel(title)
             label.toolTip = title
             label.textColor = NSColor(calibratedRed: 0.54, green: 0.97, blue: 0.33, alpha: 1)
@@ -167,6 +189,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ])
             labels.append(label)
         }
+        jumpController.configure(labels[0], window: panel)
+        panel.editableMaster = labels[0]
+        jumpController.onDetach = { [weak self] detached in
+            guard let self else { return }
+            self.masterDetached = detached
+            self.stack.arrangedSubviews.first?.isHidden = detached
+            self.resizeFonts()
+        }
+        let detach = NSButton(title: "Jump To ↗", target: self, action: #selector(openJumpWindow))
+        detach.bezelStyle = .rounded
+        detach.controlSize = .small
+        detach.toolTip = "Open the separate Master TC / Jump To window"
+        detach.sizeToFit()
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.view = detach
+        accessory.layoutAttribute = .right
+        panel.addTitlebarAccessoryViewController(accessory)
+        let mainMenu = NSMenu()
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Edit")
+        for (title, action, key) in [
+            ("Cut", #selector(NSText.cut(_:)), "x"),
+            ("Copy", #selector(NSText.copy(_:)), "c"),
+            ("Paste", #selector(NSText.paste(_:)), "v"),
+            ("Select All", #selector(NSText.selectAll(_:)), "a")
+        ] { edit.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key)) }
+        editItem.submenu = edit
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
         let grip = ResizeGrip()
         grip.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(grip)
@@ -184,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "TC"
         let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "Open Master TC / Jump To Window", action: #selector(openJumpWindow), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "About / Capture Info…", action: #selector(showInfo), keyEquivalent: ""))
         let sampling = NSMenuItem(title: "Capture Rate", action: nil, keyEquivalent: "")
@@ -264,14 +316,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        jumpController.stop()
         viewer.stop()
         timer?.invalidate()
         stopBridge()
     }
 
+    @objc private func openJumpWindow() {
+        settingsWindow?.orderOut(nil)
+        jumpController.showDetached()
+    }
+
     @objc private func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 550),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 590),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Resolve Timecode Window — Settings"
             window.isReleasedWhenClosed = false
@@ -322,6 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             formatRow.spacing = 16
             stack.addArrangedSubview(formatRow)
             for (title, action) in [
+                ("Open Master TC / Jump To Window", #selector(openJumpWindow)),
                 ("Set Master TC Capture Area…", #selector(settingsMaster)),
                 ("Set In-Out Duration Capture Area…", #selector(settingsDuration)),
                 ("Show Saved Capture Areas", #selector(showAreas)),
@@ -496,7 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func display(_ index: Int, _ value: String) {
         let text = value.hasSuffix("*") ? value : value + "\u{00A0}"
-        if labels[index].stringValue != text { labels[index].stringValue = text }
+        if index == 0 { jumpController.update(text) }
+        else if labels[index].stringValue != text { labels[index].stringValue = text }
     }
 
     private func readViewer(_ master: String?, _ duration: String?) {
@@ -548,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func resizeFonts() {
         let w = panel.contentView!.bounds.width - 20
-        let h = max(1, (panel.contentView!.bounds.height - 41) / 3)
+        let h = max(1, (panel.contentView!.bounds.height - 41) / (masterDetached ? 2 : 3))
         let reference = NSFont.monospacedSystemFont(ofSize: 100, weight: .medium)
         let width = ("00:00:00:00*" as NSString).size(withAttributes: [.font: reference]).width
         let size = max(8, min(h * 0.84, 100 * (w - 6) / width))
